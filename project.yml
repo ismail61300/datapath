@@ -1,0 +1,93 @@
+name: DataPath
+options:
+  bundleIdPrefix: com.datapath
+  deploymentTarget:
+    macOS: "15.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MACOSX_DEPLOYMENT_TARGET: "15.0"
+    ENABLE_HARDENED_RUNTIME: YES
+    DEVELOPMENT_TEAM: 95ZCZ29FUS
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "2"
+targets:
+  DataPath:
+    type: application
+    platform: macOS
+    sources:
+      - path: DataPath
+        excludes:
+          - DataPath.entitlements
+      - path: Shared
+    dependencies:
+      - target: DataPathFilter
+        embed: true
+    info:
+      path: DataPath/Info.plist
+      properties:
+        CFBundleDisplayName: DataPath
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        LSUIElement: true
+        NSAppleScriptEnabled: true
+        OSAScriptingDefinition: DataPath.sdef
+        LSApplicationCategoryType: public.app-category.utilities
+        NSLocationUsageDescription: "DataPath reads the name of your current Wi-Fi network to turn on only for the networks you choose. macOS requires Location permission for this."
+        NSLocationWhenInUseUsageDescription: "DataPath reads the name of your current Wi-Fi network to turn on only for the networks you choose. macOS requires Location permission for this."
+        NSHumanReadableCopyright: "© 2026 DataPath"
+        CFBundleAllowMixedLocalizations: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.datapath.DataPath
+        PRODUCT_NAME: DataPath
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: DataPath/DataPath.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: NO
+  DataPathFilter:
+    type: system-extension
+    platform: macOS
+    sources:
+      - path: DataPathFilter
+        excludes:
+          - Info.plist
+          - DataPathFilter.entitlements
+      - path: Shared
+    dependencies:
+      - sdk: NetworkExtension.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.datapath.DataPath.Filter
+        PRODUCT_NAME: com.datapath.DataPath.Filter
+        CODE_SIGN_STYLE: Automatic
+        INFOPLIST_FILE: DataPathFilter/Info.plist
+        CODE_SIGN_ENTITLEMENTS: DataPathFilter/DataPathFilter.entitlements
+        GENERATE_INFOPLIST_FILE: NO
+  DataPathTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: DataPathTests
+    dependencies:
+      - target: DataPath
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.datapath.DataPathTests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/DataPath.app/Contents/MacOS/DataPath"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        DEVELOPMENT_TEAM: ""
+schemes:
+  DataPath:
+    build:
+      targets:
+        DataPath: all
+        DataPathTests: [test]
+    test:
+      targets:
+        - DataPathTests

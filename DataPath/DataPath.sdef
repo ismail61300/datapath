@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE dictionary SYSTEM "file://localhost/System/Library/DTDs/sdef.dtd">
+<dictionary title="DataPath Terminology" xmlns:xi="http://www.w3.org/2003/XInclude">
+	<xi:include href="file:///System/Library/ScriptingDefinitions/CocoaStandard.sdef" xpointer="xpointer(/dictionary/suite)"/>
+	<suite name="DataPath Suite" code="DPth" description="DataPath automation.">
+		<class-extension extends="application" description="DataPath.">
+			<cocoa class="NSApplication"/>
+			<property name="mode" code="DPmd" type="text" access="rw" description="Activation mode: auto, marked, always or off.">
+				<cocoa key="scriptMode"/>
+			</property>
+			<property name="active" code="DPac" type="boolean" access="r" description="Whether DataPath is active now.">
+				<cocoa key="scriptActive"/>
+			</property>
+			<property name="current profile" code="DPcp" type="text" access="rw" description="Name of the profile in use; set it to select a profile by name.">
+				<cocoa key="scriptCurrentProfile"/>
+			</property>
+			<property name="profile names" code="DPpn" access="r" description="Names of all profiles.">
+				<type type="text" list="yes"/>
+				<cocoa key="scriptProfileNames"/>
+			</property>
+			<property name="today download" code="DPtd" type="real" access="r" description="Bytes downloaded today.">
+				<cocoa key="scriptTodayDownload"/>
+			</property>
+			<property name="today upload" code="DPtu" type="real" access="r" description="Bytes uploaded today.">
+				<cocoa key="scriptTodayUpload"/>
+			</property>
+			<property name="download speed" code="DPds" type="real" access="r" description="Current download speed in bytes per second.">
+				<cocoa key="scriptDownloadSpeed"/>
+			</property>
+			<property name="upload speed" code="DPus" type="real" access="r" description="Current upload speed in bytes per second.">
+				<cocoa key="scriptUploadSpeed"/>
+			</property>
+			<property name="blocking all" code="DPba" type="boolean" access="r" description="Whether a network limit currently blocks all traffic.">
+				<cocoa key="scriptBlockingAll"/>
+			</property>
+		</class-extension>
+	</suite>
+</dictionary>
