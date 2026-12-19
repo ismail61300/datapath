@@ -19,6 +19,8 @@ struct TopNowResult: Equatable {
 
 extension AppModel {
     nonisolated static let nowWindow: TimeInterval = 30
+    /// nettop's sample period (`-s 1` in `UsageMonitor`).
+    nonisolated static let sampleInterval: Double = 1
 
     /// Ranks by bytes over the recent window (stable: ties by name, then id); with no traffic in it, falls back to today's totals.
     nonisolated static func topNow(window: [String: UInt64], today: [String: UInt64], names: [String: String],
@@ -215,7 +217,9 @@ final class AppModel {
 
     private func updateRates(_ batch: UsageMonitor.Batch) {
         let now = Date()
-        let dt = min(max(lastBatchAt.map { now.timeIntervalSince($0) } ?? 1, 0.25), 10)
+        // One batch = one nettop sample (`-s 1`), so bytes per batch are bytes per second. Arrival time is
+        // no clock: batches can reach main in bursts, which made the speed jump to 4x or drop near 0.
+        let dt = Self.sampleInterval
         lastBatchAt = now
         var r: [String: (inn: Double, out: Double)] = [:]
         var t = (inn: 0.0, out: 0.0)

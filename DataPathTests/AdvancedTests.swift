@@ -181,6 +181,15 @@ final class AdvancedModelTests: XCTestCase {
         XCTAssertEqual(model.profile.id, Profile.defaultID)
         XCTAssertTrue(model.rates.isEmpty)
     }
+
+    /// Batches that reach main in a burst still mean one second each: speed = bytes per batch.
+    func testSpeedIsPerSampleNotPerArrival() {
+        let model = AppModel(log: UsageLog(), rules: [:])
+        model.applyFilter = { _, _, _, _ in }
+        for _ in 0..<4 { model.ingest([(id: "a", name: "a", bytesIn: 2_000_000, bytesOut: 1000)]) }
+        XCTAssertEqual(model.totalRate.inn, 2_000_000)
+        XCTAssertEqual(model.totalRate.out, 1000)
+    }
 }
 
 final class TopNowTests: XCTestCase {
