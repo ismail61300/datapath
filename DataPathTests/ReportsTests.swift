@@ -65,6 +65,13 @@ final class ReportsTests: XCTestCase {
         XCTAssertEqual(lines, [UsageExport.header, "2026-05-04,c,C,1,0,0", "2026-05-05,a.b,\"Foo, \"\"Bar\"\"\",5,2,7"])
     }
 
+    func testCSVExportNeutralisesFormulas() {
+        var log = UsageLog()
+        for (i, n) in ["=1+1", "+x", "-x", "@SUM(A1)", "\tx", "ok=1"].enumerated() { log.add(id: "i\(i)", name: n, bytesIn: 1, bytesOut: 0, on: "2026-05-05") }
+        let names = UsageExport.csv(log).split(separator: "\n").dropFirst().map { $0.split(separator: ",")[2] }
+        XCTAssertEqual(names, ["'=1+1", "'+x", "'-x", "'@SUM(A1)", "'\tx", "ok=1"])
+    }
+
     func testOverviewTotalsAndTopApps() {
         var log = UsageLog()
         let now = Date()

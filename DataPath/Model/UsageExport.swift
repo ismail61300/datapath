@@ -4,10 +4,12 @@ import Foundation
 enum UsageExport {
     static let header = "date,app_id,app_name,bytes_in,bytes_out,bytes_active"
 
-    /// One row per day and app, oldest first; fields with a comma, quote or line break are quoted.
+    /// One row per day and app, oldest first; fields starting with = + - @ tab or CR get a leading single quote; fields with a comma, quote or line break are quoted.
     static func csv(_ log: UsageLog) -> String {
-        func field(_ s: String) -> String {
-            s.contains(where: { ",\"\n\r".contains($0) }) ? "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : s
+        func field(_ raw: String) -> String {
+            // Spreadsheet formula injection: app names come from other apps' bundles.
+            let s = raw.first.map { "=+-@\t\r".contains($0) } == true ? "'" + raw : raw
+            return s.contains(where: { ",\"\n\r".contains($0) }) ? "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : s
         }
         var lines = [header]
         for day in log.days.keys.sorted() {
