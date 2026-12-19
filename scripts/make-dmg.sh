@@ -7,11 +7,14 @@ APP="$1"; OUT="$2"
 
 swift scripts/dmg-background.swift   # regenerates scripts/dmg/background.tiff
 read -r W H ICON APPX APPSX ICONY <<<"$(swift scripts/dmg-background.swift --layout)"
-# Measured on macOS 26/27: once a background picture is set Finder stores icon positions 36 pt lower than
-# the value given (checked in .DS_Store Iloc), so ask for 36 pt less to land on the drawn slots.
-BGSHIFT=36
+# Measured on macOS 26/27: once a background picture is set Finder stores icon positions 52 pt lower (icon size 128) than
+# the value given (checked in .DS_Store Iloc), so ask for 52 pt less to land on the drawn slots.
+BGSHIFT=52
 TITLEBAR=28   # Finder window bounds include the title bar; toolbar/statusbar/pathbar are hidden
-L=200; T=120; R=$((L + W)); B=$((T + H + TITLEBAR))
+# A DMG stores one fixed window position, so it can't centre itself on every screen: centre it on the
+# most common Mac screen (13" MacBook Air, 1470x956 pt); on other sizes it opens near the middle.
+SCREEN_W=1470; SCREEN_H=956
+L=$(( (SCREEN_W - W) / 2 )); T=$(( (SCREEN_H - H - TITLEBAR) / 2 )); R=$((L + W)); B=$((T + H + TITLEBAR))
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT

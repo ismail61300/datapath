@@ -6,7 +6,7 @@
 import AppKit
 
 // Window content size and icon centres, in points from the content's top-left.
-let W: CGFloat = 680, H: CGFloat = 420, iconSize: CGFloat = 112
+let W: CGFloat = 680, H: CGFloat = 420, iconSize: CGFloat = 128
 let appX: CGFloat = 170, appsX: CGFloat = 510, iconY: CGFloat = 250
 
 if CommandLine.arguments.contains("--layout") {   // `W H iconSize appX appsX iconY`, for release.sh
@@ -21,8 +21,8 @@ func color(_ hex: UInt32, _ a: CGFloat = 1) -> NSColor {
 }
 let cream = color(0xF3EEE6), ink = color(0x16181C), grey = color(0xA8A8AE), orange = color(0xFF6B3D)
 
-// Finder draws the 13 pt icon labels in black; these cream pills sit under them (centre y = iconY + iconSize/2 + 21, measured in a mounted DMG).
-let pillW: CGFloat = 120, pillH: CGFloat = 22, pillCY = iconY + iconSize / 2 + 21
+// Finder draws the 13 pt icon labels in black; these cream pills sit under them (centre y = iconY + iconSize/2 + 12, measured in a mounted DMG at icon size 128).
+let pillW: CGFloat = 120, pillH: CGFloat = 22, pillCY = iconY + iconSize / 2 + 12
 
 func drawArt() {
     let cg = NSGraphicsContext.current!.cgContext
