@@ -67,9 +67,11 @@ final class ReportsTests: XCTestCase {
 
     func testCSVExportNeutralisesFormulas() {
         var log = UsageLog()
-        for (i, n) in ["=1+1", "+x", "-x", "@SUM(A1)", "\tx", "ok=1", " =1", "a;=1"].enumerated() { log.add(id: "i\(i)", name: n, bytesIn: 1, bytesOut: 0, on: "2026-05-05") }
-        let names = UsageExport.csv(log).split(separator: "\n").dropFirst().map { $0.split(separator: ",")[2] }
-        XCTAssertEqual(names, ["'=1+1", "'+x", "'-x", "'@SUM(A1)", "\"'\tx\"", "ok=1", "' =1", "\"a;=1\""])
+        for (i, n) in ["=1+1", "+x", "-x", "@SUM(A1)", "\tx", "ok=1", " =1", "a;=1", "x\r\n=1"].enumerated() { log.add(id: "i\(i)", name: n, bytesIn: 1, bytesOut: 0, on: "2026-05-05") }
+        let csv = UsageExport.csv(log)
+        XCTAssertEqual(csv.unicodeScalars.filter { $0 == "\n" }.count, 10)   // header + 9 rows: no injected row
+        let names = csv.split(separator: "\n").dropFirst().map { $0.split(separator: ",")[2] }
+        XCTAssertEqual(names, ["'=1+1", "'+x", "'-x", "'@SUM(A1)", " x", "ok=1", "' =1", "\"a;=1\"", "x  =1"])
     }
 
     func testOverviewTotalsAndTopApps() {

@@ -8,10 +8,13 @@ enum UsageExport {
     static func csv(_ log: UsageLog) -> String {
         func field(_ raw: String) -> String {
             // Spreadsheet formula injection: app names come from other apps' bundles.
-            let lead = raw.first(where: { $0 != " " })   // " =1+1" is a formula too
-            let s = lead.map { "=+-@\t\r".contains($0) } == true ? "'" + raw : raw
-            // ; and tab are separators in some locales: quote them so no new cell starts mid-field.
-            return s.contains(where: { ",;\t\"\n\r".contains($0) }) ? "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : s
+            // Work on scalars: "\r\n" or "\n" + a combining mark is one Character and would slip past a Character check.
+            let clean = String(String.UnicodeScalarView(raw.unicodeScalars.map {
+                CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) ? " " : $0 }))
+            let lead = clean.unicodeScalars.first { !CharacterSet.whitespaces.contains($0) }
+            let s = lead.map { "=+-@".unicodeScalars.contains($0) } == true ? "'" + clean : clean
+            // ; is a separator in some locales: quote it so no new cell starts mid-field.
+            return s.unicodeScalars.contains { ",;\"".unicodeScalars.contains($0) } ? "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : s
         }
         var lines = [header]
         for day in log.days.keys.sorted() {
