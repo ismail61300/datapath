@@ -8,8 +8,10 @@ enum UsageExport {
     static func csv(_ log: UsageLog) -> String {
         func field(_ raw: String) -> String {
             // Spreadsheet formula injection: app names come from other apps' bundles.
-            let s = raw.first.map { "=+-@\t\r".contains($0) } == true ? "'" + raw : raw
-            return s.contains(where: { ",\"\n\r".contains($0) }) ? "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : s
+            let lead = raw.first(where: { $0 != " " })   // " =1+1" is a formula too
+            let s = lead.map { "=+-@\t\r".contains($0) } == true ? "'" + raw : raw
+            // ; and tab are separators in some locales: quote them so no new cell starts mid-field.
+            return s.contains(where: { ",;\t\"\n\r".contains($0) }) ? "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : s
         }
         var lines = [header]
         for day in log.days.keys.sorted() {
