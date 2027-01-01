@@ -12,12 +12,13 @@ final class FilterDataProvider: NEFilterDataProvider {
         var blockAll = false                       // drop every non-local flow
         var watchAll = false                       // track every flow, so a later block can cut open ones
         var lastRead = Date.distantPast
-        var flows: [UUID: Flow] = [:]              // watched open flow -> flow object + identities
-        var flowOrder: [UUID] = []                 // insertion order, oldest first (may hold stale ids)
-        var idCache: [ProcKey: String?] = [:]      // (pid, pidversion) -> signing identifier (nil = unresolved)
+        var flows = FlowTable<Flow>(limit: 16384, quota: 8192)   // watched open flows -> flow object + identities
+        var idCache: [ProcKey: Identity] = [:]     // (pid, pidversion) -> who it is
         var idOrder: [ProcKey] = []
     }
     private struct Flow { let flow: NEFilterFlow; let ids: [String]; var cuts = 0 }
+    /// `signing`: what the block rules match (nil = unresolved). `owner`: verified, for the flow quota only.
+    private struct Identity { let signing: String?; let owner: String }
     private struct ProcKey: Hashable { let pid: pid_t; let version: UInt32 }
     private let state = OSAllocatedUnfairLock(uncheckedState: State())
     private var observation: NSKeyValueObservation?
@@ -26,7 +27,6 @@ final class FilterDataProvider: NEFilterDataProvider {
     /// downloads from ~40 to ~6 MB/s. Finite on purpose: NEFilterFlowBytesMax could detach the flow from the
     /// filter, and then `update(_:using:for:)` could no longer drop it.
     private static let passAll = 1 << 50
-    private static let flowLimit = 16384
     private static let idCacheLimit = 512
 
     /// libsystem exports it but no header declares it; skipped when missing.
@@ -55,11 +55,11 @@ final class FilterDataProvider: NEFilterDataProvider {
         let hit: [NEFilterFlow] = state.withLockUnchecked { s in
             guard s.blockAll || !s.blocked.isEmpty else { return [] }
             let blocked = s.blocked, all = s.blockAll
-            let gone = s.flows.filter { f in all || f.value.ids.contains { isBlocked(identifier: $0, blocked: blocked) } }
+            let gone = s.flows.filter { f in all || f.ids.contains { isBlocked(identifier: $0, blocked: blocked) } }
             for (id, f) in gone {
-                if f.cuts >= 2 { s.flows.removeValue(forKey: id) } else { s.flows[id]?.cuts += 1 }
+                if f.cuts >= 2 { s.flows.remove(id) } else { s.flows.update(id) { $0.cuts += 1 } }
             }
-            return gone.values.map(\.flow)
+            return gone.map(\.value.flow)
         }
         drop(hit)
     }
@@ -109,10 +109,10 @@ final class FilterDataProvider: NEFilterDataProvider {
         if case .hostPort(let host, _)? = (flow as? NEFilterSocketFlow)?.remoteFlowEndpoint,
            isLocalHost(Self.hostString(host)) { return .allow() }
         if blockAll { return .drop() }
-        let ids = identities(of: flow)
+        let (ids, owner) = identities(of: flow)
         if ids.contains(where: { isBlocked(identifier: $0, blocked: blocked) }) { return .drop() }
         guard watchAll || ids.contains(where: { isBlocked(identifier: $0, blocked: watched) }) else { return .allow() }
-        track(flow, ids)
+        track(flow, ids, owner: owner)
         let verdict = NEFilterNewFlowVerdict.filterDataVerdict(withFilterInbound: true, peekInboundBytes: 1,
                                                                filterOutbound: true, peekOutboundBytes: 1)
         verdict.shouldReport = true   // flowClosed report -> untrack
@@ -132,33 +132,22 @@ final class FilterDataProvider: NEFilterDataProvider {
 
     override func handle(_ report: NEFilterReport) {
         guard report.event == .flowClosed, let id = report.flow?.identifier else { return }
-        state.withLock { _ = $0.flows.removeValue(forKey: id) }
+        state.withLock { $0.flows.remove(id) }
     }
 
-    private func track(_ flow: NEFilterFlow, _ ids: [String]) {
-        let evicted: [NEFilterFlow] = state.withLockUnchecked { s in
-            let id = flow.identifier
-            if s.flows.updateValue(Flow(flow: flow, ids: ids), forKey: id) == nil { s.flowOrder.append(id) }
-            // Order may hold ids that already finished; those are skipped for free.
-            var out: [NEFilterFlow] = []
-            if s.flows.count > Self.flowLimit {
-                let owners = s.flows.mapValues { $0.ids.sorted().joined(separator: " ") }
-                for id in flowsToEvict(order: s.flowOrder, owners: owners, count: Self.flowLimit / 4) {
-                    if let f = s.flows.removeValue(forKey: id) { out.append(f.flow) }
-                }
-            }
-            if s.flowOrder.count > Self.flowLimit * 2 { s.flowOrder = s.flowOrder.filter { s.flows[$0] != nil } }
-            return out
-        }
-        // An untracked open flow could never be blocked again, so past the limit the busiest app loses its oldest.
-        drop(evicted)
+    private func track(_ flow: NEFilterFlow, _ ids: [String], owner: String) {
+        // An untracked open flow could never be blocked again, so what the table gives up is closed.
+        drop(state.withLockUnchecked { $0.flows.insert(Flow(flow: flow, ids: ids), id: flow.identifier, owner: owner).map(\.flow) })
     }
 
     /// First bytes of a direction: check once more (the config may have changed since the flow started), then
     /// let the kernel pass the rest. `cutOpenFlows` ends the flow if it is blocked later.
     private func firstData(_ flow: NEFilterFlow) -> NEFilterDataVerdict {
         _ = current()
-        if state.withLock({ $0.flows[flow.identifier] == nil }) { track(flow, identities(of: flow)) }
+        if state.withLock({ $0.flows[flow.identifier] == nil }) {
+            let (ids, owner) = identities(of: flow)
+            track(flow, ids, owner: owner)
+        }
         let pass = state.withLock { s in   // decided on the live config, not on a copy
             guard !s.blockAll, let f = s.flows[flow.identifier], f.cuts == 0 else { return false }
             return !f.ids.contains { isBlocked(identifier: $0, blocked: s.blocked) }
@@ -168,41 +157,68 @@ final class FilterDataProvider: NEFilterDataProvider {
 
     // MARK: identity
 
-    /// Signing identifiers of the socket owner, the originating app and the responsible process.
-    private func identities(of flow: NEFilterFlow) -> [String] {
+    /// Signing identifiers of the socket owner, the originating app and the responsible process; plus the owner
+    /// its flows count against: the responsible process of the originating app, else that app itself.
+    private func identities(of flow: NEFilterFlow) -> (ids: [String], owner: String) {
         var ids: [String] = []
-        var keys: [ProcKey] = []
+        var owner: String?
         var tokens: [Data] = []
         if let t = flow.sourceAppAuditToken { tokens.append(t) }
         if #available(macOS 13.0, *), let t = flow.sourceProcessAuditToken, !tokens.contains(t) { tokens.append(t) }
         for t in tokens {
             guard let k = Self.key(token: t) else { continue }
-            keys.append(k)
-            if let id = cachedIdentifier(k, attributes: [kSecGuestAttributeAudit: t], pid: k.pid) { ids.append(id) }
+            let own = cachedIdentity(k, attributes: [kSecGuestAttributeAudit: t], pid: k.pid)
+            let responsible = responsibleIdentity(pid: k.pid)
+            ids += [own.signing, responsible?.signing].compactMap { $0 }
+            if owner == nil { owner = (responsible ?? own).owner }
         }
-        for k in keys { ids += responsibleIdentities(pid: k.pid) }
-        return Array(Set(ids))
+        return (Array(Set(ids)), owner ?? Self.unverified)
     }
 
     /// Responsible process is looked up by pid only; the cache key uses the pidversion read from its own
     /// audit-less guest lookup, so a reused pid is not confused (version = process start time stand-in, 0 if unknown).
-    private func responsibleIdentities(pid: pid_t) -> [String] {
-        guard let fn = Self.responsiblePid else { return [] }
+    private func responsibleIdentity(pid: pid_t) -> Identity? {
+        guard let fn = Self.responsiblePid else { return nil }
         let r = fn(pid)
-        guard r > 0, r != pid else { return [] }
-        return cachedIdentifier(ProcKey(pid: r, version: Self.pidVersion(r)), attributes: [kSecGuestAttributePid: r], pid: r).map { [$0] } ?? []
+        guard r > 0, r != pid else { return nil }
+        return cachedIdentity(ProcKey(pid: r, version: Self.pidVersion(r)), attributes: [kSecGuestAttributePid: r], pid: r)
     }
 
-    /// Cache hit (nil included) skips every Sec* call. Oldest entry is evicted past the limit.
-    private func cachedIdentifier(_ k: ProcKey, attributes: [CFString: Any], pid: pid_t) -> String? {
+    /// Cache hit (unresolved included) skips every Sec* call. Oldest entry is evicted past the limit.
+    private func cachedIdentity(_ k: ProcKey, attributes: [CFString: Any], pid: pid_t) -> Identity {
         if let hit = state.withLock({ $0.idCache[k] }) { return hit }
         let (id, source) = Self.signingIdentifier(attributes: attributes, pid: pid)
-        Self.log.info("pid \(pid, privacy: .public) signing=\(id ?? "nil", privacy: .public) via \(source, privacy: .public)")
+        let who = Identity(signing: id, owner: Self.verifiedOwner(attributes: attributes, signing: id))
+        Self.log.info("pid \(pid, privacy: .public) signing=\(id ?? "nil", privacy: .public) via \(source, privacy: .public) owner=\(who.owner, privacy: .public)")
         state.withLock {
-            if $0.idCache.updateValue(id, forKey: k) == nil { $0.idOrder.append(k) }
+            if $0.idCache.updateValue(who, forKey: k) == nil { $0.idOrder.append(k) }
             while $0.idCache.count > Self.idCacheLimit { $0.idCache.removeValue(forKey: $0.idOrder.removeFirst()) }
         }
-        return id
+        return who
+    }
+
+    /// Everything without a verified Apple-issued signature shares this one owner: ad-hoc identities are free to
+    /// make, so counting them apart would let one program pose as many.
+    private static let unverified = "unverified"
+    private static let appleCode = requirement("anchor apple")
+    private static let teamCode = requirement("anchor apple generic")
+    private static func requirement(_ text: String) -> SecRequirement? {
+        var r: SecRequirement?
+        return SecRequirementCreateWithString(text as CFString, [], &r) == errSecSuccess ? r : nil
+    }
+
+    /// "apple:<id>", "team:<team id>" (all apps and helpers of one developer) or `unverified`.
+    private static func verifiedOwner(attributes: [CFString: Any], signing: String?) -> String {
+        var code: SecCode?
+        guard SecCodeCopyGuestWithAttributes(nil, attributes as CFDictionary, [], &code) == errSecSuccess, let code else { return unverified }
+        // No network: a revocation lookup from inside the filter would wait for the filter itself.
+        let flags = SecCSFlags.noNetworkAccess
+        if let appleCode, let signing, SecCodeCheckValidity(code, flags, appleCode) == errSecSuccess { return "apple:" + signing }
+        var info: CFDictionary?
+        guard let teamCode, SecCodeCheckValidity(code, flags, teamCode) == errSecSuccess,
+              SecCodeCopySigningInformation(unsafeBitCast(code, to: SecStaticCode.self), SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+              let team = (info as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String else { return unverified }
+        return "team:" + team
     }
 
     /// audit_token_t.val[5] = pid, val[7] = pidversion (audit_token_to_pid/pidversion need libbsm, not linked).

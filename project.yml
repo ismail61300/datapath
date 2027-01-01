@@ -12,7 +12,7 @@ settings:
     ENABLE_HARDENED_RUNTIME: YES
     DEVELOPMENT_TEAM: 95ZCZ29FUS
     MARKETING_VERSION: "0.1.5"
-    CURRENT_PROJECT_VERSION: "5"
+    CURRENT_PROJECT_VERSION: "6"
 targets:
   DataPath:
     type: application

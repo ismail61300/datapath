@@ -2,12 +2,40 @@ import XCTest
 @testable import DataPath
 
 final class FilterMatchTests: XCTestCase {
-    func testEvictionOnlyHitsTheAppWithMostFlows() {
-        let quiet = UUID(), finished = UUID(), busy = (0..<5).map { _ in UUID() }
-        var owners = Dictionary(uniqueKeysWithValues: busy.map { ($0, "busy") })
-        owners[quiet] = "quiet"   // oldest of all, must survive
-        XCTAssertEqual(flowsToEvict(order: [quiet, finished] + busy, owners: owners, count: 2), Array(busy.prefix(2)))
-        XCTAssertEqual(flowsToEvict(order: [], owners: [:], count: 2), [])
+    func testFlowTableQuotaOnlyCostsTheOwnerPastIt() {
+        var t = FlowTable<Int>(limit: 100, quota: 8)
+        let quiet = UUID()
+        XCTAssertEqual(t.insert(-1, id: quiet, owner: "quiet"), [])   // oldest of all, must survive
+        var out: [Int] = []
+        for i in 0..<9 { out += t.insert(i, id: UUID(), owner: "busy") }
+        XCTAssertEqual(out, [0, 1])
+        XCTAssertEqual(t[quiet], -1)
+        XCTAssertEqual(t.count, 8)
+    }
+
+    func testFlowTableLimitTakesFromTheLargestOwner() {
+        var t = FlowTable<String>(limit: 10, quota: 8)
+        var out: [String] = []
+        for i in 0..<3 { out += t.insert("small\(i)", id: UUID(), owner: "small") }
+        for i in 0..<8 { out += t.insert("big\(i)", id: UUID(), owner: "big") }
+        XCTAssertEqual(out, ["big0", "big1"])
+    }
+
+    func testFlowTableForgetsClosedFlows() {
+        var t = FlowTable<Int>(limit: 100, quota: 8)
+        for i in 0..<5000 {   // open and close: never reaches the quota
+            let id = UUID()
+            XCTAssertEqual(t.insert(i, id: id, owner: "a"), [])
+            t.remove(id)
+            t.remove(id)   // a second report is harmless
+        }
+        XCTAssertEqual(t.count, 0)
+        let id = UUID()
+        _ = t.insert(1, id: id, owner: "a")
+        XCTAssertEqual(t.insert(2, id: id, owner: "a"), [])   // same flow again replaces
+        t.update(id) { $0 += 1 }
+        XCTAssertEqual(t[id], 3)
+        XCTAssertEqual(t.count, 1)
     }
 
     func testExactAndHelper() {
