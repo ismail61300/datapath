@@ -57,8 +57,8 @@ import SystemExtensions
         }
     }
 
-    /// `blocked`: bundle IDs to drop. `watched`: apps with a rule; their open flows are re-checked.
-    /// `blockAll`: drop every non-local flow. `watchAll`: give every flow a data verdict, so a later blockAll also cuts open ones.
+    /// `blocked`: bundle IDs to drop. `watched`: apps with a rule; their open flows are tracked, so a later block cuts them.
+    /// `blockAll`: drop every non-local flow. `watchAll`: track every flow, so any later block also cuts open ones.
     func apply(blocked: Set<String>, watched: Set<String>, blockAll: Bool = false, watchAll: Bool = false) {
         guard blocked != desiredBlocked || watched != desiredWatched || blockAll != desiredBlockAll || watchAll != desiredWatchAll else { return }
         desiredBlocked = blocked

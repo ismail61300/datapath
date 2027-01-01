@@ -1,6 +1,7 @@
 import Foundation
 
 /// Runs `nettop` and reports per-app byte deltas, one batch per sample (every 1 s).
+/// `-t external -t undefined` leaves out loopback (local servers are not network usage).
 /// `nettop -P -L 0 -s 1 -x -J bytes_in,bytes_out` streams cumulative per-process totals; each sample starts
 /// with a `,bytes_in,bytes_out,` header line.
 /// nettop needs an open stdin (`<&0` keeps the pipe; plain `&` would give it /dev/null and it spins).
@@ -67,7 +68,7 @@ final class UsageMonitor {
     /// nettop in the background, polled parent: ends when the app is gone, nettop died, or sh gets SIGTERM.
     private static func script(parent: pid_t) -> String {
         """
-        /usr/bin/script -q /dev/null /usr/bin/nettop -P -L 0 -s 1 -x -J bytes_in,bytes_out <&0 & NP=$!
+        /usr/bin/script -q /dev/null /usr/bin/nettop -P -L 0 -s 1 -x -t external -t undefined -J bytes_in,bytes_out <&0 & NP=$!
         trap 'kill $NP 2>/dev/null; exit 0' TERM INT
         while kill -0 \(parent) 2>/dev/null && kill -0 $NP 2>/dev/null; do sleep 1 & wait $!; done
         kill $NP 2>/dev/null

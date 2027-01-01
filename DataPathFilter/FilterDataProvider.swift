@@ -10,20 +10,22 @@ final class FilterDataProvider: NEFilterDataProvider {
         var blocked = Set<String>()
         var watched = Set<String>()
         var blockAll = false                       // drop every non-local flow
-        var watchAll = false                       // data verdict for every flow, so blockAll can cut open ones
+        var watchAll = false                       // track every flow, so a later block can cut open ones
         var lastRead = Date.distantPast
-        var flows: [UUID: Flow] = [:]              // watched flow -> identities + open directions
+        var flows: [UUID: Flow] = [:]              // watched open flow -> flow object + identities
         var flowOrder: [UUID] = []                 // insertion order, oldest first (may hold stale ids)
         var idCache: [ProcKey: String?] = [:]      // (pid, pidversion) -> signing identifier (nil = unresolved)
         var idOrder: [ProcKey] = []
     }
-    private struct Flow { var ids: [String]; var inDone = false; var outDone = false }
+    private struct Flow { let flow: NEFilterFlow; let ids: [String] }
     private struct ProcKey: Hashable { let pid: pid_t; let version: UInt32 }
-    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
     private var observation: NSKeyValueObservation?
-    // 64 KB peek: a smaller window re-checks the blocked set sooner on busy streams. Cost: more verdict
-    // round-trips on bulk transfers (a 100 MB download = ~1600 callbacks, negligible CPU).
-    private static let peek = 64 * 1024
+    private var timer: DispatchSourceTimer?
+    /// Bytes the kernel passes after the first look, without asking again: inspecting every chunk cut bulk
+    /// downloads from ~40 to ~6 MB/s. Finite on purpose: NEFilterFlowBytesMax could detach the flow from the
+    /// filter, and then `update(_:using:for:)` could no longer drop it.
+    private static let passAll = 1 << 50
     private static let flowLimit = 4096
     private static let idCacheLimit = 512
 
@@ -38,11 +40,29 @@ final class FilterDataProvider: NEFilterDataProvider {
         let b = Set(cfg?["blocked"] as? [String] ?? [])
         let w = Set(cfg?["watched"] as? [String] ?? [])
         let ba = cfg?["blockAll"] as? Bool ?? false, wa = cfg?["watchAll"] as? Bool ?? false
-        state.withLock { $0.blocked = b; $0.watched = w; $0.blockAll = ba; $0.watchAll = wa; $0.lastRead = Date() }
+        let changed = state.withLock {
+            let c = $0.blocked != b || $0.blockAll != ba
+            $0.blocked = b; $0.watched = w; $0.blockAll = ba; $0.watchAll = wa; $0.lastRead = Date()
+            return c
+        }
+        if changed { cutOpenFlows() }
+    }
+
+    /// Drops the open flows that the current config blocks. They get no data callbacks, so this is what ends them.
+    private func cutOpenFlows() {
+        let hit: [NEFilterFlow] = state.withLockUnchecked { s in
+            guard s.blockAll || !s.blocked.isEmpty else { return [] }
+            let gone = s.flows.filter { f in s.blockAll || f.value.ids.contains { isBlocked(identifier: $0, blocked: s.blocked) } }
+            for id in gone.keys { s.flows.removeValue(forKey: id) }
+            return gone.values.map(\.flow)
+        }
+        for case let f as NEFilterSocketFlow in hit { update(f, using: .drop(), for: .any) }
+        if !hit.isEmpty { Self.log.info("cut \(hit.count, privacy: .public) open flows") }
     }
 
     /// Fallback for a KVO that never fires: every decision re-reads the live
-    /// `filterConfiguration` (the framework updates it in place), at most once a second.
+    /// `filterConfiguration` (the framework updates it in place), at most once a second. `timer` does the same
+    /// when no new flow comes in, so open flows are still cut.
     private func current() -> (blocked: Set<String>, watched: Set<String>, blockAll: Bool, watchAll: Bool) {
         if state.withLock({ Date().timeIntervalSince($0.lastRead) > 1 }) { reload() }
         return state.withLock { ($0.blocked, $0.watched, $0.blockAll, $0.watchAll) }
@@ -51,6 +71,11 @@ final class FilterDataProvider: NEFilterDataProvider {
     override func startFilter(completionHandler: @escaping (Error?) -> Void) {
         reload()
         observation = observe(\.filterConfiguration, options: [.new]) { [weak self] _, _ in self?.reload() }
+        let t = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+        t.schedule(deadline: .now() + 1, repeating: 1, leeway: .milliseconds(200))
+        t.setEventHandler { [weak self] in _ = self?.current() }
+        t.resume()
+        timer = t
         let rule = NENetworkRule(remoteNetworkEndpoint: nil, remotePrefix: 0, localNetworkEndpoint: nil, localPrefix: 0,
                                  protocol: .any, direction: .outbound)
         let settings = NEFilterSettings(rules: [NEFilterRule(networkRule: rule, action: .filterData)], defaultAction: .allow)
@@ -59,6 +84,8 @@ final class FilterDataProvider: NEFilterDataProvider {
 
     override func stopFilter(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
         observation = nil
+        timer?.cancel()
+        timer = nil
         completionHandler()
     }
 
@@ -71,34 +98,35 @@ final class FilterDataProvider: NEFilterDataProvider {
         let ids = identities(of: flow)
         if ids.contains(where: { isBlocked(identifier: $0, blocked: blocked) }) { return .drop() }
         guard watchAll || ids.contains(where: { isBlocked(identifier: $0, blocked: watched) }) else { return .allow() }
-        track(flow.identifier, ids)
-        return .filterDataVerdict(withFilterInbound: true, peekInboundBytes: Self.peek,
-                                  filterOutbound: true, peekOutboundBytes: Self.peek)
+        track(flow, ids)
+        let verdict = NEFilterNewFlowVerdict.filterDataVerdict(withFilterInbound: true, peekInboundBytes: 1,
+                                                               filterOutbound: true, peekOutboundBytes: 1)
+        verdict.shouldReport = true   // flowClosed report -> untrack
+        return verdict
     }
 
     override func handleInboundData(from flow: NEFilterFlow, readBytesStartOffset offset: Int, readBytes: Data) -> NEFilterDataVerdict {
-        recheck(flow, passing: readBytes.count)
+        firstData(flow)
     }
 
     override func handleOutboundData(from flow: NEFilterFlow, readBytesStartOffset offset: Int, readBytes: Data) -> NEFilterDataVerdict {
-        recheck(flow, passing: readBytes.count)
+        firstData(flow)
     }
 
-    override func handleInboundDataComplete(for flow: NEFilterFlow) -> NEFilterDataVerdict {
-        finish(flow.identifier, inbound: true)
-        return .allow()
+    override func handleInboundDataComplete(for flow: NEFilterFlow) -> NEFilterDataVerdict { .allow() }
+    override func handleOutboundDataComplete(for flow: NEFilterFlow) -> NEFilterDataVerdict { .allow() }
+
+    override func handle(_ report: NEFilterReport) {
+        guard report.event == .flowClosed, let id = report.flow?.identifier else { return }
+        state.withLock { _ = $0.flows.removeValue(forKey: id) }
     }
 
-    override func handleOutboundDataComplete(for flow: NEFilterFlow) -> NEFilterDataVerdict {
-        finish(flow.identifier, inbound: false)
-        return .allow()
-    }
-
-    private func track(_ id: UUID, _ ids: [String]) {
-        state.withLock { s in
-            if s.flows.updateValue(Flow(ids: ids), forKey: id) == nil { s.flowOrder.append(id) }
-            // Evict oldest (a still-open evicted flow is re-resolved in recheck, not lost). Order may hold
-            // ids that already finished; those are skipped for free.
+    private func track(_ flow: NEFilterFlow, _ ids: [String]) {
+        state.withLockUnchecked { s in
+            let id = flow.identifier
+            if s.flows.updateValue(Flow(flow: flow, ids: ids), forKey: id) == nil { s.flowOrder.append(id) }
+            // shortcut: past flowLimit open flows the oldest can no longer be cut, raise the limit if that matters.
+            // Order may hold ids that already finished; those are skipped for free.
             if s.flows.count > Self.flowLimit {
                 while s.flows.count > Self.flowLimit * 3 / 4, !s.flowOrder.isEmpty { s.flows.removeValue(forKey: s.flowOrder.removeFirst()) }
             }
@@ -106,33 +134,16 @@ final class FilterDataProvider: NEFilterDataProvider {
         }
     }
 
-    /// Entry goes away only when both directions are done; half-close keeps the other direction cuttable.
-    private func finish(_ id: UUID, inbound: Bool) {
-        state.withLock {
-            guard var f = $0.flows[id] else { return }
-            if inbound { f.inDone = true } else { f.outDone = true }
-            if f.inDone && f.outDone { $0.flows.removeValue(forKey: id) } else { $0.flows[id] = f }
-        }
-    }
-
-    /// Open flow: re-check its stored identity against the current blocked set.
-    private func recheck(_ flow: NEFilterFlow, passing n: Int) -> NEFilterDataVerdict {
+    /// First bytes of a direction: check once more (the config may have changed since the flow started), then
+    /// let the kernel pass the rest. `cutOpenFlows` ends the flow if it is blocked later.
+    private func firstData(_ flow: NEFilterFlow) -> NEFilterDataVerdict {
         let (blocked, _, blockAll, _) = current()
-        if blockAll {
+        let ids = state.withLock { $0.flows[flow.identifier]?.ids } ?? identities(of: flow)
+        if blockAll || ids.contains(where: { isBlocked(identifier: $0, blocked: blocked) }) {
             state.withLock { _ = $0.flows.removeValue(forKey: flow.identifier) }
             return .drop()
         }
-        var ids = state.withLock { $0.flows[flow.identifier]?.ids }
-        if ids == nil {   // evicted or never tracked: resolve again (cached per process) instead of allowing blindly
-            let fresh = identities(of: flow)
-            track(flow.identifier, fresh)
-            ids = fresh
-        }
-        if ids!.contains(where: { isBlocked(identifier: $0, blocked: blocked) }) {
-            state.withLock { _ = $0.flows.removeValue(forKey: flow.identifier) }
-            return .drop()
-        }
-        return NEFilterDataVerdict(passBytes: n, peekBytes: Self.peek)
+        return NEFilterDataVerdict(passBytes: Self.passAll, peekBytes: Self.passAll)
     }
 
     // MARK: identity
