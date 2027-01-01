@@ -2,6 +2,14 @@ import XCTest
 @testable import DataPath
 
 final class FilterMatchTests: XCTestCase {
+    func testEvictionOnlyHitsTheAppWithMostFlows() {
+        let quiet = UUID(), finished = UUID(), busy = (0..<5).map { _ in UUID() }
+        var owners = Dictionary(uniqueKeysWithValues: busy.map { ($0, "busy") })
+        owners[quiet] = "quiet"   // oldest of all, must survive
+        XCTAssertEqual(flowsToEvict(order: [quiet, finished] + busy, owners: owners, count: 2), Array(busy.prefix(2)))
+        XCTAssertEqual(flowsToEvict(order: [], owners: [:], count: 2), [])
+    }
+
     func testExactAndHelper() {
         let b: Set<String> = ["com.google.Chrome"]
         XCTAssertTrue(isBlocked(identifier: "com.google.Chrome", blocked: b))

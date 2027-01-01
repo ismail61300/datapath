@@ -29,3 +29,11 @@ private func isLocalV4(_ p: [UInt8]) -> Bool {
         || (p[0] == 172 && (16...31).contains(p[1])) || (p[0] == 169 && p[1] == 254)
         || (224...239).contains(p[0]) || p == [255, 255, 255, 255]
 }
+
+/// Flow table full: the oldest flows (up to `count`) of the app that holds the most, so one app cannot get
+/// another app's connections closed. `order` is oldest first and may hold finished ids (no owner).
+func flowsToEvict(order: [UUID], owners: [UUID: String], count: Int) -> [UUID] {
+    let sizes = Dictionary(grouping: owners.values) { $0 }.mapValues(\.count)
+    guard let top = sizes.max(by: { ($0.value, $0.key) < ($1.value, $1.key) })?.key else { return [] }
+    return Array(order.lazy.filter { owners[$0] == top }.prefix(count))
+}

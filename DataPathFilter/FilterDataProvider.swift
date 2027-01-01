@@ -142,14 +142,15 @@ final class FilterDataProvider: NEFilterDataProvider {
             // Order may hold ids that already finished; those are skipped for free.
             var out: [NEFilterFlow] = []
             if s.flows.count > Self.flowLimit {
-                while s.flows.count > Self.flowLimit * 3 / 4, !s.flowOrder.isEmpty {
-                    if let f = s.flows.removeValue(forKey: s.flowOrder.removeFirst()) { out.append(f.flow) }
+                let owners = s.flows.mapValues { $0.ids.sorted().joined(separator: " ") }
+                for id in flowsToEvict(order: s.flowOrder, owners: owners, count: Self.flowLimit / 4) {
+                    if let f = s.flows.removeValue(forKey: id) { out.append(f.flow) }
                 }
             }
             if s.flowOrder.count > Self.flowLimit * 2 { s.flowOrder = s.flowOrder.filter { s.flows[$0] != nil } }
             return out
         }
-        // An untracked open flow could never be blocked again, so past the limit the oldest are closed.
+        // An untracked open flow could never be blocked again, so past the limit the busiest app loses its oldest.
         drop(evicted)
     }
 
