@@ -86,6 +86,7 @@ final class AppModel {
     @ObservationIgnored private var limitUsed: [UUID: UInt64] = [:]
     @ObservationIgnored private var lastApplied: (blocked: Set<String>, watched: Set<String>, blockAll: Bool, watchAll: Bool)?
     @ObservationIgnored private var lastBatchAt: Date?
+    @ObservationIgnored private var rateSample: Int?
     @ObservationIgnored private var rateTimer: Timer?
     @ObservationIgnored private var sentAlerts: Set<String>
     @ObservationIgnored private var displayDay = ""
@@ -120,7 +121,7 @@ final class AppModel {
 
     func start() {
         network.start()
-        monitor.onBatch = { [weak self] batch in self?.ingest(batch) }
+        monitor.onBatch = { [weak self] batch, sample in self?.ingest(batch, sample: sample) }
         monitor.start()
         migrateLegacyProcesses()
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
@@ -196,13 +197,14 @@ final class AppModel {
         recompute()
     }
 
-    func ingest(_ batch: UsageMonitor.Batch) {
+    /// `sample`: nettop sample number; batches of one sample add up to one second of speed. nil = a sample of its own.
+    func ingest(_ batch: UsageMonitor.Batch, sample: Int? = nil) {
         for b in batch { log.add(id: b.id, name: b.name, bytesIn: b.bytesIn, bytesOut: b.bytesOut, active: isActive) }
         dirty = true
         let d = batch.reduce((UInt64(0), UInt64(0))) { ($0.0 + $1.bytesIn, $0.1 + $1.bytesOut) }
         log.addNetwork(keys: NetKey.keys(ssid: network.ssid, expensive: network.isExpensive), bytes: d.0 + d.1)
         if isActive { for b in batch { session[b.id, default: 0] += b.bytesIn + b.bytesOut } }
-        updateRates(batch)
+        updateRates(batch, sample: sample)
         if displayDay == UsageLog.dayKey() {
             monthTotals = (monthTotals.inn + d.0, monthTotals.out + d.1)
             rebuildRows()
@@ -215,14 +217,18 @@ final class AppModel {
 
     // MARK: Speed
 
-    private func updateRates(_ batch: UsageMonitor.Batch) {
+    private func updateRates(_ batch: UsageMonitor.Batch, sample: Int?) {
         let now = Date()
-        // One batch = one nettop sample (`-s 1`), so bytes per batch are bytes per second. Arrival time is
+        // One nettop sample (`-s 1`) = one second, so bytes per sample are bytes per second. Arrival time is
         // no clock: batches can reach main in bursts, which made the speed jump to 4x or drop near 0.
+        // A sample split over several pty chunks arrives as several batches: add them up, or the speed is
+        // only the last chunk's (150 KB/s once showed as 3 KB/s).
         let dt = Self.sampleInterval
         lastBatchAt = now
-        var r: [String: (inn: Double, out: Double)] = [:]
-        var t = (inn: 0.0, out: 0.0)
+        let same = sample != nil && sample == rateSample
+        rateSample = sample
+        var r: [String: (inn: Double, out: Double)] = same ? rates : [:]
+        var t = same ? totalRate : (inn: 0.0, out: 0.0)
         var sums: [String: UInt64] = [:]
         for b in batch {
             sums[b.id, default: 0] += b.bytesIn + b.bytesOut
@@ -234,7 +240,7 @@ final class AppModel {
         totalRate = t
         recent.append((now, sums))
         pruneRecent()
-        pushHistory(t)
+        if same, !rateHistory.isEmpty { rateHistory[rateHistory.count - 1] = t } else { pushHistory(t) }
     }
 
     private func pushHistory(_ s: (inn: Double, out: Double)) {

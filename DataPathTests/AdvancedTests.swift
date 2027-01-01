@@ -190,6 +190,20 @@ final class AdvancedModelTests: XCTestCase {
         XCTAssertEqual(model.totalRate.inn, 2_000_000)
         XCTAssertEqual(model.totalRate.out, 1000)
     }
+
+    /// One nettop sample split over pty chunks arrives as several batches: their bytes add up.
+    func testSpeedAddsBatchesOfOneSample() {
+        let model = AppModel(log: UsageLog(), rules: [:])
+        model.applyFilter = { _, _, _, _ in }
+        model.ingest([(id: "a", name: "a", bytesIn: 150_000, bytesOut: 0)], sample: 7)
+        model.ingest([(id: "b", name: "b", bytesIn: 3000, bytesOut: 0)], sample: 7)
+        XCTAssertEqual(model.totalRate.inn, 153_000)
+        XCTAssertEqual(model.rates["a"]?.inn, 150_000)
+        XCTAssertEqual(model.rateHistory.last?.inn, 153_000)
+        model.ingest([(id: "b", name: "b", bytesIn: 3000, bytesOut: 0)], sample: 8)
+        XCTAssertEqual(model.totalRate.inn, 3000)
+        XCTAssertNil(model.rates["a"])
+    }
 }
 
 final class TopNowTests: XCTestCase {
